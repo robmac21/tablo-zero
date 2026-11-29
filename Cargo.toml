@@ -1,0 +1,16 @@
+[package]
+name = "tablo-zero"
+version = "0.1.0"
+edition = "2021"
+authors = ["robmac21 <robmac21@users.noreply.github.com>"]
+license = "MIT"
+repository = "https://github.com/robmac21/tablo-zero"
+description = "Watch live TV and recordings from a Tablo on the CardputerZero (Gh0st OS)"
+
+[dependencies]
+gh0st-app = { git = "https://github.com/therezor/CardPuterZeroOS" }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

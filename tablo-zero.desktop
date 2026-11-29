@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Tablo Zero
+Comment=Live TV and recordings from your Tablo
+Exec=/usr/bin/tablo-zero
+Icon=/usr/share/APPLaunch/share/images/tablo-zero.png

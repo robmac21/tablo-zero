@@ -1,6 +1,6 @@
 {
   "package_name": "tablo-zero",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "app_name": "Tablo Zero",
   "bin_name": "tablo-zero",
   "description": "Live TV and recordings from a Tablo on the CardputerZero",

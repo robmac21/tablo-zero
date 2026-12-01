@@ -4,7 +4,15 @@ use crate::config::Config;
 use crate::exe;
 use crate::player::Player;
 use gh0st_app::prelude::*;
+use std::collections::HashMap;
 use std::path::PathBuf;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 // ---------------------------------------------------------------- Home
 
@@ -167,6 +175,12 @@ pub struct Browse {
     error: Option<String>,
     job: Option<Job>,
     list: List,
+    /// Live TV only: channel path -> (end time, title) of what's on now.
+    now: HashMap<String, (i64, String)>,
+    guide_job: Option<Job>,
+    clock: Option<Timer>,
+    /// The player is open on top: no guide reads while video plays.
+    watching: bool,
 }
 
 impl Browse {
@@ -181,7 +195,43 @@ impl Browse {
             error: None,
             job: None,
             list: List::stopping(),
+            now: HashMap::new(),
+            guide_job: None,
+            clock: None,
+            watching: false,
         }
+    }
+
+    /// Asks the Tablo's guide what's on each channel now (live TV only).
+    fn load_guide(&mut self, cx: &mut Cx) {
+        if self.kind != Kind::Live || self.guide_job.is_some() {
+            return;
+        }
+        let exe = exe();
+        self.guide_job = Some(cx.spawn(&[exe.as_str(), "--nowplaying", self.ip.as_str()]));
+    }
+
+    /// Fetches the guide again once a show has ended; redraws for "min left".
+    fn refresh_if_ended(&mut self, cx: &mut Cx) {
+        let now = unix_now();
+        if self.now.values().any(|(end, _)| *end <= now) {
+            self.load_guide(cx);
+        }
+        cx.redraw();
+    }
+
+    /// "Today Show · 25 min left" for a channel, if the guide has it.
+    fn note_for(&self, path: &str, now: i64) -> Option<String> {
+        let (end, title) = self.now.get(path)?;
+        let left = (end - now + 59) / 60;
+        if left <= 0 {
+            return None;
+        }
+        Some(if left >= 60 {
+            format!("{title} · {}h {}m left", left / 60, left % 60)
+        } else {
+            format!("{title} · {left} min left")
+        })
     }
 
     fn load(&mut self, cx: &mut Cx) {
@@ -208,6 +258,29 @@ impl Page for Browse {
 
     fn start(&mut self, cx: &mut Cx) {
         self.load(cx);
+        if self.kind == Kind::Live {
+            // Once a minute: update the "min left" and fetch the guide again
+            // when a show has ended.
+            self.clock = Some(cx.every(60_000));
+        }
+    }
+
+    fn timer(&mut self, timer: Timer, cx: &mut Cx) {
+        if self.clock != Some(timer) || self.watching {
+            return;
+        }
+        self.refresh_if_ended(cx);
+    }
+
+    fn resume(&mut self, cx: &mut Cx) {
+        self.watching = false;
+        self.refresh_if_ended(cx);
+    }
+
+    fn stop(&mut self, cx: &mut Cx) {
+        if let Some(t) = self.clock.take() {
+            cx.cancel(t);
+        }
     }
 
     fn draw(&self, ui: &mut Ui) {
@@ -219,7 +292,17 @@ impl Page for Browse {
             ui.text(e);
             ui.note("R: try again   Esc: back");
         } else {
-            let rows: Vec<Row> = self.items.iter().map(|i| Row::info(&i.label, &i.value)).collect();
+            let now = unix_now();
+            let notes: Vec<Option<String>> = self.items.iter().map(|i| self.note_for(&i.path, now)).collect();
+            let rows: Vec<Row> = self
+                .items
+                .iter()
+                .zip(&notes)
+                .map(|(i, note)| match note {
+                    Some(n) => Row::info(&i.label, &i.value).note(n),
+                    None => Row::info(&i.label, &i.value),
+                })
+                .collect();
             ui.list(&self.list, &rows);
         }
     }
@@ -234,6 +317,7 @@ impl Page for Browse {
         }
         if let Some(Action::Open(i)) = self.list.key(key) {
             if let Some(item) = self.items.get(i) {
+                self.watching = true;
                 cx.push(Player::new(
                     self.ip.clone(),
                     self.cfg.clone(),
@@ -248,6 +332,25 @@ impl Page for Browse {
     }
 
     fn job(&mut self, job: Job, event: JobEvent, cx: &mut Cx) {
+        if self.guide_job == Some(job) {
+            match event {
+                JobEvent::Line(line) => {
+                    let parts: Vec<&str> = line.splitn(4, '\t').collect();
+                    if let ["now", ch, end, title] = parts.as_slice() {
+                        if let Ok(end) = end.parse::<i64>() {
+                            self.now.insert(ch.to_string(), (end, title.to_string()));
+                        }
+                    }
+                }
+                // A failed guide read just leaves the list without notes.
+                JobEvent::Done(_) => {
+                    self.guide_job = None;
+                    self.now.retain(|_, (end, _)| *end > unix_now());
+                    cx.redraw();
+                }
+            }
+            return;
+        }
         if self.job != Some(job) {
             return;
         }
@@ -269,6 +372,9 @@ impl Page for Browse {
                 self.loading = false;
                 if self.items.is_empty() && self.error.is_none() {
                     self.error = Some("Nothing here".into());
+                }
+                if self.error.is_none() {
+                    self.load_guide(cx); // fills in what's on, after the list shows
                 }
                 cx.redraw();
             }

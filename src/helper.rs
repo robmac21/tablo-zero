@@ -6,6 +6,7 @@
 //!   ip   <address> <name>          from --discover
 //!   item <path> <label> <value>    from --channels / --recordings
 //!   url  <playlist_url>            from --watch
+//!   now  <channel_path> <end> <title>  from --nowplaying (end: unix seconds)
 //!   err  <message>                 on failure
 
 use crate::json::{self, Value};
@@ -22,6 +23,7 @@ pub fn main(args: &[String]) -> i32 {
         "--discover" => discover(),
         "--channels" => arg(args, 1).and_then(channels),
         "--recordings" => arg(args, 1).and_then(recordings),
+        "--nowplaying" => arg(args, 1).and_then(now_playing),
         "--watch" => match (arg(args, 1), arg(args, 2)) {
             (Ok(ip), Ok(path)) => watch(ip, path),
             (Err(e), _) | (_, Err(e)) => Err(e),
@@ -156,6 +158,81 @@ fn recordings(ip: &str) -> Result<(), String> {
         println!("item\t{path}\t{}\t{value}", clean(&label));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- now playing
+
+/// What's on each channel right now, from the guide the Tablo keeps itself.
+///
+/// The Tablo has no "on now" query: /guide/airings lists every upcoming
+/// airing (about 10,000), in start-time order. So we read details from the
+/// front in batches and stop once a whole batch starts in the future. A cap
+/// keeps this bounded even if the order ever changes.
+fn now_playing(ip: &str) -> Result<(), String> {
+    const CHUNK: usize = 50;
+    const MAX_CHUNKS: usize = 60; // one request at a time, never in parallel
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let paths = path_list(&get_json(ip, "/guide/airings")?);
+    let mut on_now: std::collections::BTreeMap<String, (i64, String)> = Default::default();
+    for chunk in paths.chunks(CHUNK).take(MAX_CHUNKS) {
+        let mut earliest = i64::MAX;
+        for v in batch(ip, chunk)? {
+            let ad = &v["airing_details"];
+            let Some(start) = ad["datetime"].as_str().and_then(parse_utc) else { continue };
+            earliest = earliest.min(start);
+            let end = start + ad["duration"].as_u64().unwrap_or(0) as i64;
+            let (Some(ch), Some(title)) = (ad["channel_path"].as_str(), ad["show_title"].as_str()) else {
+                continue;
+            };
+            if start <= now && now < end {
+                on_now.insert(ch.to_string(), (end, title.to_string()));
+            }
+        }
+        if earliest > now {
+            break; // everything from here on starts later
+        }
+    }
+    for (ch, (end, title)) in on_now {
+        println!("now\t{ch}\t{end}\t{}", clean(&title));
+    }
+    Ok(())
+}
+
+/// "2026-12-01T06:30Z" (or with seconds) to unix seconds.
+fn parse_utc(s: &str) -> Option<i64> {
+    let s = s.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>());
+    let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
+    let mut t = time.split(':').map(|x| x.split('.').next().unwrap_or("0").parse::<i64>());
+    let (hh, mm) = (t.next()?.ok()?, t.next()?.ok()?);
+    let ss = t.next().and_then(|x| x.ok()).unwrap_or(0);
+    // days_from_civil (Howard Hinnant)
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_utc;
+
+    #[test]
+    fn guide_times() {
+        assert_eq!(parse_utc("1970-01-01T00:00Z"), Some(0));
+        assert_eq!(parse_utc("2026-12-01T06:30Z"), Some(1_796_106_600)); // matches the Tablo's own "T1796106600"
+        assert_eq!(parse_utc("2026-12-01T06:30:15Z"), Some(1_796_106_615));
+        assert_eq!(parse_utc("2024-02-29T12:00Z"), Some(1_709_208_000));
+        assert_eq!(parse_utc("garbage"), None);
+    }
 }
 
 // ---------------------------------------------------------------- watch

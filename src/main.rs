@@ -3,7 +3,7 @@
 //!
 //! The same binary runs in two roles:
 //!   * no helper flag  -> the Gh0st app (UI)
-//!   * --discover / --channels IP / --recordings IP / --watch IP PATH
+//!   * --discover / --channels IP / --recordings IP / --nowplaying IP / --watch IP PATH
 //!     -> a short-lived helper that does the blocking network work and prints
 //!        tab-separated lines, which the UI reads through `cx.spawn`.
 
@@ -14,7 +14,7 @@ mod pages;
 mod player;
 mod sign;
 
-const HELPER_FLAGS: [&str; 4] = ["--discover", "--channels", "--recordings", "--watch"];
+const HELPER_FLAGS: [&str; 5] = ["--discover", "--channels", "--recordings", "--nowplaying", "--watch"];
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
